@@ -96,4 +96,98 @@ describe("return-type schemas keep nested string literals (#629)", () => {
       },
     });
   });
+
+  it("keeps a literal nested several objects deep", () => {
+    const { context, method } = getTaskMethod("deep");
+
+    const schemas = generateSchemasFromReturnType({ context, declaration: method });
+
+    expect(schemas.jsonSchema.properties).toMatchObject({
+      a: {
+        properties: {
+          b: {
+            properties: {
+              c: {
+                properties: { code: { enum: ["deep_code"] } },
+                required: ["code"],
+              },
+            },
+          },
+        },
+      },
+    });
+  });
+
+  it("keeps a literal array element type", () => {
+    const { context, method } = getTaskMethod("listed");
+
+    const schemas = generateSchemasFromReturnType({ context, declaration: method });
+
+    expect(schemas.jsonSchema.properties).toMatchObject({
+      items: { type: "array", items: { enum: ["listed_code"] } },
+    });
+  });
+
+  it("keeps a number literal passed through a number-constrained type parameter", () => {
+    const { context, method } = getTaskMethod("counted");
+
+    const schemas = generateSchemasFromReturnType({ context, declaration: method });
+
+    expect(schemas.jsonSchema.properties).toMatchObject({ count: { enum: [5] } });
+    expect(schemas.jsonSchema.required).toEqual(["count"]);
+  });
+
+  it("keeps a literal on an optional property and leaves it out of required", () => {
+    const { context, method } = getTaskMethod("optionalCode");
+
+    const schemas = generateSchemasFromReturnType({ context, declaration: method });
+
+    expect(schemas.jsonSchema.properties).toMatchObject({ code: { enum: ["optional_code"] } });
+    expect(schemas.jsonSchema.required).toBeUndefined();
+  });
+});
+
+describe("enum member labels on instantiated literal properties (#629)", () => {
+  it("labels a property instantiated with one literal of a literal-union constraint", () => {
+    const { context, method } = getTaskMethod("labelledStatus");
+
+    const schemas = generateSchemasFromReturnType({ context, declaration: method });
+
+    expect(schemas.jsonSchema.properties).toMatchObject({
+      status: { enum: ["a"], "x-formspec-display-names": { a: "Alpha" } },
+    });
+  });
+
+  it("labels a property instantiated with one literal of a string constraint", () => {
+    const { context, method } = getTaskMethod("labelledWideCode");
+
+    const schemas = generateSchemasFromReturnType({ context, declaration: method });
+
+    expect(schemas.jsonSchema.properties).toMatchObject({
+      code: { enum: ["x"], "x-formspec-display-names": { x: "Ex" } },
+    });
+  });
+
+  it("labels a property instantiated with a union of literals", () => {
+    const { context, method } = getTaskMethod("labelledEitherStatus");
+
+    const schemas = generateSchemasFromReturnType({ context, declaration: method });
+
+    expect(schemas.jsonSchema.properties).toMatchObject({
+      status: {
+        enum: ["a", "b"],
+        "x-formspec-display-names": { a: "Alpha", b: "Beta" },
+      },
+    });
+  });
+
+  it("labels a non-generic property typed by a single literal", () => {
+    const { context, method } = getTaskMethod("fixedStatus");
+
+    const schemas = generateSchemasFromReturnType({ context, declaration: method });
+
+    expect(schemas.jsonSchema.properties).toMatchObject({
+      status: { enum: ["open"], "x-formspec-display-names": { open: "Open" } },
+    });
+  });
 });

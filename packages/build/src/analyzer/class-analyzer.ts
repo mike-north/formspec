@@ -2174,19 +2174,19 @@ export function resolveTypeNode(
     return { kind: "primitive", primitiveKind: "null" };
   }
 
-  // --- String literal ---
-  if (type.isStringLiteral()) {
+  // --- String and number literals ---
+  // A single literal is a one-member enum. Apply a member label
+  // (`@displayName :value Label`) from the source declaration the same way
+  // union-of-literal enums do, so a property typed by a generic parameter that
+  // was instantiated with one literal keeps its label (issue #629).
+  if (type.isStringLiteral() || type.isNumberLiteral()) {
+    const label =
+      sourceNode === undefined
+        ? undefined
+        : extractDisplayNameMetadata(sourceNode).memberDisplayNames.get(String(type.value));
     return {
       kind: "enum",
-      members: [{ value: type.value }],
-    };
-  }
-
-  // --- Number literal ---
-  if (type.isNumberLiteral()) {
-    return {
-      kind: "enum",
-      members: [{ value: type.value }],
+      members: [label !== undefined ? { value: type.value, label } : { value: type.value }],
     };
   }
 
