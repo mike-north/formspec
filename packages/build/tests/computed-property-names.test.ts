@@ -7,10 +7,12 @@
  */
 
 import * as path from "node:path";
+import * as ts from "typescript";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
   createStaticBuildContext,
   generateSchemasFromDeclaration,
+  generateSchemasFromType,
   resolveModuleExportDeclaration,
 } from "../src/index.js";
 import {
@@ -230,25 +232,33 @@ export type Entry = { title: string } & { [key]: number };
 });
 
 describe("computed property names that do not resolve to one literal (#628)", () => {
-  // TypeScript itself reports TS1166/TS1169 for these, but FormSpec can still
-  // be handed a program with type errors; it must not drop the member silently.
-  const source = `
+  // TypeScript 5.7+ accepts these and types each member as an index signature
+  // (`[x: string]: string`). FormSpec treats them like an index signature in the
+  // same position: they are not emitted as named properties, generation still
+  // succeeds, and a warning says why the member is missing.
+  function warningsOf(
+    diagnostics: readonly { readonly code: string; readonly severity: string }[] | undefined
+  ): readonly { readonly code: string; readonly severity: string }[] {
+    return (diagnostics ?? []).filter(
+      (diagnostic) => diagnostic.code === UNRESOLVABLE_COMPUTED_PROPERTY_NAME_DIAGNOSTIC_CODE
+    );
+  }
+
+  it("warns at a top-level class member and leaves it out", () => {
+    const filePath = path.join(fixture.dirPath, "class-unresolvable.ts");
+    fixture.writeFile(
+      "class-unresolvable.ts",
+      `
 declare const wide: string;
 declare const either: "a" | "b";
 
-export class Child {
-  declare [wide]: string;
-}
-
 export default class Entry {
+  declare [wide]: string;
   declare [either]: string;
   declare name: string;
 }
-`;
-
-  it("reports a diagnostic at the member instead of dropping it", () => {
-    const filePath = path.join(fixture.dirPath, "class-unresolvable.ts");
-    fixture.writeFile("class-unresolvable.ts", source);
+`
+    );
     const ctx = createProgramContext(filePath);
     const classDecl = findClassByName(ctx.sourceFile, "Entry");
     if (classDecl === null) throw new Error("Entry not found");
@@ -256,26 +266,176 @@ export default class Entry {
     const analysis = analyzeClassToIR(classDecl, ctx.checker, filePath);
 
     expect(analysis.fields.map((field) => field.name)).toEqual(["name"]);
-    const diagnostic = analysis.diagnostics?.find(
-      (candidate) => candidate.code === UNRESOLVABLE_COMPUTED_PROPERTY_NAME_DIAGNOSTIC_CODE
-    );
-    expect(diagnostic).toMatchObject({
-      severity: "error",
-      primaryLocation: { file: filePath, line: 10 },
-    });
-    expect(diagnostic?.message).toContain("[either]");
+    const diagnostics = analysis.diagnostics ?? [];
+    expect(diagnostics).toEqual([
+      expect.objectContaining({
+        code: UNRESOLVABLE_COMPUTED_PROPERTY_NAME_DIAGNOSTIC_CODE,
+        severity: "warning",
+        primaryLocation: expect.objectContaining({ file: filePath, line: 6 }) as unknown,
+        message: expect.stringContaining("[wide]") as unknown as string,
+      }),
+      expect.objectContaining({
+        code: UNRESOLVABLE_COMPUTED_PROPERTY_NAME_DIAGNOSTIC_CODE,
+        severity: "warning",
+        message: expect.stringContaining("[either]") as unknown as string,
+      }),
+    ]);
   });
 
-  it("fails declaration-driven generation with the diagnostic", () => {
-    fixture.writeFile("class-unresolvable-generate.ts", source);
-    const context = createStaticBuildContext(
-      path.join(fixture.dirPath, "class-unresolvable-generate.ts")
+  it("still generates schemas for top-level classes, interfaces and type aliases", () => {
+    const declarations = `
+declare const wide: string;
+`;
+    const classSchema = schemaFor(
+      "generate-unresolvable-class.ts",
+      `${declarations}
+export default class Entry {
+  declare [wide]: string;
+  declare name: string;
+}
+`
     );
-    const declaration = resolveModuleExportDeclaration(context);
-    if (declaration === null) throw new Error("default export not found");
+    const interfaceSchema = schemaFor(
+      "generate-unresolvable-interface.ts",
+      `${declarations}
+export default interface Entry {
+  [wide]: string;
+  name: string;
+}
+`
+    );
+    const aliasSchema = schemaFor(
+      "generate-unresolvable-alias.ts",
+      `${declarations}
+export type Entry = {
+  [wide]: string;
+  name: string;
+};
+`,
+      "Entry"
+    );
 
-    expect(() => generateSchemasFromDeclaration({ context, declaration })).toThrow(
-      UNRESOLVABLE_COMPUTED_PROPERTY_NAME_DIAGNOSTIC_CODE
+    for (const schema of [classSchema, interfaceSchema, aliasSchema]) {
+      expect(schema.properties).toEqual({ name: { type: "string" } });
+      expect(schema.required).toEqual(["name"]);
+    }
+  });
+
+  it("warns once per member for a nested class, a nested interface and an inline type literal", () => {
+    const filePath = path.join(fixture.dirPath, "nested-unresolvable.ts");
+    const source = `
+declare const wide: string;
+
+export class InnerClass {
+  declare [wide]: string;
+  declare name: string;
+}
+
+export interface InnerInterface {
+  [wide]: string;
+  name: string;
+}
+
+export default class Entry {
+  declare inner: InnerClass;
+  declare again: InnerClass;
+  declare face: InnerInterface;
+  declare literal: { [wide]: string; name: string };
+}
+`;
+    fixture.writeFile("nested-unresolvable.ts", source);
+    const ctx = createProgramContext(filePath);
+    const classDecl = findClassByName(ctx.sourceFile, "Entry");
+    if (classDecl === null) throw new Error("Entry not found");
+
+    const analysis = analyzeClassToIR(classDecl, ctx.checker, filePath);
+
+    const warnings = warningsOf(analysis.diagnostics);
+    expect(warnings).toHaveLength(3);
+    expect(warnings.every((warning) => warning.severity === "warning")).toBe(true);
+    expect(
+      (analysis.diagnostics ?? []).filter((diagnostic) => diagnostic.severity === "error")
+    ).toEqual([]);
+  });
+
+  it("generates the same nested schemas as an index signature in that position", () => {
+    const nameOnly = {
+      type: "object",
+      properties: { name: { type: "string" } },
+      required: ["name"],
+    };
+    const schema = schemaFor(
+      "generate-nested-unresolvable.ts",
+      `
+declare const wide: string;
+
+export class InnerClass {
+  declare [wide]: string;
+  declare name: string;
+}
+
+export interface InnerInterface {
+  [wide]: string;
+  name: string;
+}
+
+export default class Entry {
+  declare inner: InnerClass;
+  declare face: InnerInterface;
+  declare literal: { [wide]: string; name: string };
+}
+`
     );
+    const indexSignatureSchema = schemaFor(
+      "generate-nested-index-signature.ts",
+      `
+export class InnerClass {
+  [key: string]: string;
+  declare name: string;
+}
+
+export interface InnerInterface {
+  [key: string]: string;
+  name: string;
+}
+
+export default class Entry {
+  declare inner: InnerClass;
+  declare face: InnerInterface;
+  declare literal: { [key: string]: string; name: string };
+}
+`
+    );
+
+    expect(schema).toEqual(indexSignatureSchema);
+    expect(schema.properties?.["literal"]).toEqual(nameOnly);
+    expect(schema.$defs?.["InnerClass"]).toEqual(nameOnly);
+    expect(schema.$defs?.["InnerInterface"]).toEqual(nameOnly);
+  });
+
+  it("does not fail type-driven generation on the warning", () => {
+    fixture.writeFile(
+      "type-unresolvable.ts",
+      `
+declare const wide: string;
+
+export declare const value: { [wide]: string; name: string };
+`
+    );
+    const context = createStaticBuildContext(path.join(fixture.dirPath, "type-unresolvable.ts"));
+    const declaration = context.sourceFile.statements
+      .filter(ts.isVariableStatement)
+      .flatMap((statement) => [...statement.declarationList.declarations])
+      .find((decl) => ts.isIdentifier(decl.name) && decl.name.text === "value");
+    if (declaration === undefined) throw new Error("value not found");
+
+    const schemas = generateSchemasFromType({
+      context,
+      type: context.checker.getTypeAtLocation(declaration),
+      sourceNode: declaration,
+      name: "Value",
+    });
+
+    expect((schemas.jsonSchema as ObjectSchema).properties).toEqual({ name: { type: "string" } });
   });
 });

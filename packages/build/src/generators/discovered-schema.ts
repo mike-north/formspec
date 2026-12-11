@@ -471,8 +471,9 @@ function generateSchemasFromResolvedType(
     diagnostics
   );
 
-  if (diagnostics.length > 0) {
-    const diagnosticDetails = diagnostics
+  const errorDiagnostics = diagnostics.filter((diagnostic) => diagnostic.severity === "error");
+  if (errorDiagnostics.length > 0) {
+    const diagnosticDetails = errorDiagnostics
       .map((diagnostic) => `${diagnostic.code}: ${diagnostic.message}`)
       .join("; ");
     throw new Error(

@@ -12,7 +12,7 @@ This file tracks agreed changes and clarifications to the spec documents in `scr
 
 ## docs/002-tsdoc-grammar.md
 
-- §6 (Type compatibility): added `UNRESOLVABLE_COMPUTED_PROPERTY_NAME`. Members with computed names that resolve to one string or number literal now keep that name in the schema instead of being dropped ([#628](https://github.com/mike-north/formspec/issues/628)).
+- §6 (Type compatibility): added the `UNRESOLVABLE_COMPUTED_PROPERTY_NAME` warning. Members with computed names that resolve to one string or number literal now keep that name in the schema instead of being dropped. Members whose computed name does not resolve are left out, as an equivalent index signature would be, and are reported as a warning ([#628](https://github.com/mike-north/formspec/issues/628)).
 
 # 2026-04-30
 

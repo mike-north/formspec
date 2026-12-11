@@ -1993,8 +1993,9 @@ function findDuplicateObjectLikeTypeAliasPropertyNames(
  * - `excluded`: the member is intentionally left out of the schema (private
  *   identifiers and symbol keys, which JSON cannot represent).
  * - `unresolvable`: a computed name whose type is not a single string or number
- *   literal, so no property name can be derived. Callers report a diagnostic
- *   rather than dropping the member silently (issue #628).
+ *   literal, so no property name can be derived. TypeScript types such a member
+ *   as an index signature, so it is handled like one, and callers report a
+ *   warning rather than leaving it out silently (issue #628).
  */
 type AnalyzableMemberName =
   | { readonly kind: "resolved"; readonly name: string }
@@ -2048,8 +2049,9 @@ export function getAnalyzableObjectLikePropertyName(
 
 /**
  * Resolves the schema property name of a class property or property
- * signature. Reports an error diagnostic when a computed name cannot be
- * resolved to one literal, instead of silently dropping the member.
+ * signature. When a computed name cannot be resolved to one literal, reports
+ * a warning and returns `null`: TypeScript types the member as an index
+ * signature, and index signatures next to named properties are not emitted.
  */
 function resolveAnalyzedMemberName(
   member: ts.PropertyDeclaration | ts.PropertySignature,
@@ -2063,18 +2065,47 @@ function resolveAnalyzedMemberName(
       return classified.name;
     case "excluded":
       return null;
-    case "unresolvable": {
-      const expression = ts.isComputedPropertyName(member.name)
-        ? member.name.expression.getText()
-        : member.name.getText();
-      diagnostics.push(
-        makeAnalysisDiagnostic(
-          UNRESOLVABLE_COMPUTED_PROPERTY_NAME_DIAGNOSTIC_CODE,
-          unresolvableComputedPropertyNameMessage(expression),
-          provenanceForNode(member, file)
-        )
-      );
+    case "unresolvable":
+      pushUnresolvableComputedPropertyNameWarning(member, file, diagnostics);
       return null;
+  }
+}
+
+function pushUnresolvableComputedPropertyNameWarning(
+  member: ts.PropertyDeclaration | ts.PropertySignature,
+  file: string,
+  diagnostics: ConstraintSemanticDiagnostic[]
+): void {
+  const expression = ts.isComputedPropertyName(member.name)
+    ? member.name.expression.getText()
+    : member.name.getText();
+  diagnostics.push({
+    ...makeAnalysisDiagnostic(
+      UNRESOLVABLE_COMPUTED_PROPERTY_NAME_DIAGNOSTIC_CODE,
+      unresolvableComputedPropertyNameMessage(expression),
+      provenanceForNode(member, file)
+    ),
+    severity: "warning",
+  });
+}
+
+/**
+ * Reports the issue #628 warning for members of an inline type literal. Inline
+ * literals have no named declaration to build a field map from, so their
+ * members never pass through {@link resolveAnalyzedMemberName}.
+ */
+function reportUnresolvableComputedMemberNames(
+  members: readonly ts.TypeElement[],
+  checker: ts.TypeChecker,
+  file: string,
+  diagnostics: ConstraintSemanticDiagnostic[]
+): void {
+  for (const member of members) {
+    if (
+      ts.isPropertySignature(member) &&
+      classifyAnalyzableMemberName(member.name, checker).kind === "unresolvable"
+    ) {
+      pushUnresolvableComputedPropertyNameWarning(member, file, diagnostics);
     }
   }
 }
@@ -3458,6 +3489,11 @@ function getNamedTypeFieldNodeInfoMap(
         diagnostics,
         extensionRegistry
       );
+    }
+
+    const typeLiteral = declarations.find(ts.isTypeLiteralNode);
+    if (typeLiteral) {
+      reportUnresolvableComputedMemberNames(typeLiteral.members, checker, file, diagnostics);
     }
   }
 
