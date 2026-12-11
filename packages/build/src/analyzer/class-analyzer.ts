@@ -3190,7 +3190,16 @@ function resolveObjectType(
             : null
         : null;
     const resolvedFieldNodeInfo = fieldNodeInfo ?? inlineFieldNodeInfo;
-    const resolvedPropertyType = inlineFieldNodeInfo?.type ?? propTypeNode;
+    // The inline analysis resolves the property from its declaration node. When
+    // the object is an instantiation of a generic declaration (for example the
+    // `{ code: C }` returned by `refuse<C extends string>(code: C)`), the
+    // declaration only knows the type parameter, so its type would widen to the
+    // parameter's constraint. Keep the instantiated property type in that case
+    // so literals such as `"due_in_past"` survive (issue #629).
+    const resolvedPropertyType =
+      inlineFieldNodeInfo !== null && checker.getTypeAtLocation(declaration) === propType
+        ? inlineFieldNodeInfo.type
+        : propTypeNode;
 
     properties.push({
       name: prop.name,
