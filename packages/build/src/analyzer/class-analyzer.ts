@@ -479,6 +479,17 @@ export function analyzeDeclarationRootInfo(
 // =============================================================================
 
 /**
+ * Returns true when a class member is declared `static`.
+ */
+function isStaticClassMember(member: ts.ClassElement): boolean {
+  return (
+    ts.canHaveModifiers(member) &&
+    (ts.getModifiers(member)?.some((modifier) => modifier.kind === ts.SyntaxKind.StaticKeyword) ??
+      false)
+  );
+}
+
+/**
  * Analyzes a class declaration and produces canonical IR FieldNodes.
  */
 export function analyzeClassToIR(
@@ -519,7 +530,9 @@ export function analyzeClassToIR(
   const staticMethods: MethodInfo[] = [];
 
   for (const member of classDecl.members) {
-    if (ts.isPropertyDeclaration(member)) {
+    // Issue #627: static members belong to the constructor, not to instances,
+    // so they never contribute fields to the instance schema.
+    if (ts.isPropertyDeclaration(member) && !isStaticClassMember(member)) {
       const fieldNode = analyzeFieldToIR(
         member,
         checker,
@@ -538,8 +551,7 @@ export function analyzeClassToIR(
     } else if (ts.isMethodDeclaration(member)) {
       const methodInfo = analyzeMethod(member, checker);
       if (methodInfo) {
-        const isStatic = member.modifiers?.some((m) => m.kind === ts.SyntaxKind.StaticKeyword);
-        if (isStatic) {
+        if (isStaticClassMember(member)) {
           staticMethods.push(methodInfo);
         } else {
           instanceMethods.push(methodInfo);
@@ -3305,7 +3317,11 @@ function getNamedTypeFieldNodeInfoMap(
       const map = new Map<string, FieldNodeInfo>();
       const hostType = checker.getTypeAtLocation(classDecl);
       for (const member of classDecl.members) {
-        if (ts.isPropertyDeclaration(member) && ts.isIdentifier(member.name)) {
+        if (
+          ts.isPropertyDeclaration(member) &&
+          ts.isIdentifier(member.name) &&
+          !isStaticClassMember(member)
+        ) {
           const fieldNode = analyzeFieldToIR(
             member,
             checker,
