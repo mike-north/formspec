@@ -481,6 +481,17 @@ export function analyzeDeclarationRootInfo(
 // =============================================================================
 
 /**
+ * Returns true when a class member is declared `static`.
+ */
+function isStaticClassMember(member: ts.ClassElement): boolean {
+  return (
+    ts.canHaveModifiers(member) &&
+    (ts.getModifiers(member)?.some((modifier) => modifier.kind === ts.SyntaxKind.StaticKeyword) ??
+      false)
+  );
+}
+
+/**
  * Analyzes a class declaration and produces canonical IR FieldNodes.
  */
 export function analyzeClassToIR(
@@ -521,7 +532,9 @@ export function analyzeClassToIR(
   const staticMethods: MethodInfo[] = [];
 
   for (const member of classDecl.members) {
-    if (ts.isPropertyDeclaration(member)) {
+    // Issue #627: static members belong to the constructor, not to instances,
+    // so they never contribute fields to the instance schema.
+    if (ts.isPropertyDeclaration(member) && !isStaticClassMember(member)) {
       const fieldNode = analyzeFieldToIR(
         member,
         checker,
@@ -540,8 +553,7 @@ export function analyzeClassToIR(
     } else if (ts.isMethodDeclaration(member)) {
       const methodInfo = analyzeMethod(member, checker);
       if (methodInfo) {
-        const isStatic = member.modifiers?.some((m) => m.kind === ts.SyntaxKind.StaticKeyword);
-        if (isStatic) {
+        if (isStaticClassMember(member)) {
           staticMethods.push(methodInfo);
         } else {
           instanceMethods.push(methodInfo);
@@ -2293,19 +2305,19 @@ export function resolveTypeNode(
     return { kind: "primitive", primitiveKind: "null" };
   }
 
-  // --- String literal ---
-  if (type.isStringLiteral()) {
+  // --- String and number literals ---
+  // A single literal is a one-member enum. Apply a member label
+  // (`@displayName :value Label`) from the source declaration the same way
+  // union-of-literal enums do, so a property typed by a generic parameter that
+  // was instantiated with one literal keeps its label (issue #629).
+  if (type.isStringLiteral() || type.isNumberLiteral()) {
+    const label =
+      sourceNode === undefined
+        ? undefined
+        : extractDisplayNameMetadata(sourceNode).memberDisplayNames.get(String(type.value));
     return {
       kind: "enum",
-      members: [{ value: type.value }],
-    };
-  }
-
-  // --- Number literal ---
-  if (type.isNumberLiteral()) {
-    return {
-      kind: "enum",
-      members: [{ value: type.value }],
+      members: [label !== undefined ? { value: type.value, label } : { value: type.value }],
     };
   }
 
@@ -3317,7 +3329,16 @@ function resolveObjectType(
             : null
         : null;
     const resolvedFieldNodeInfo = fieldNodeInfo ?? inlineFieldNodeInfo;
-    const resolvedPropertyType = inlineFieldNodeInfo?.type ?? propTypeNode;
+    // The inline analysis resolves the property from its declaration node. When
+    // the object is an instantiation of a generic declaration (for example the
+    // `{ code: C }` returned by `refuse<C extends string>(code: C)`), the
+    // declaration only knows the type parameter, so its type would widen to the
+    // parameter's constraint. Keep the instantiated property type in that case
+    // so literals such as `"due_in_past"` survive (issue #629).
+    const resolvedPropertyType =
+      inlineFieldNodeInfo !== null && checker.getTypeAtLocation(declaration) === propType
+        ? inlineFieldNodeInfo.type
+        : propTypeNode;
 
     properties.push({
       name: prop.name,
@@ -3432,7 +3453,7 @@ function getNamedTypeFieldNodeInfoMap(
       const map = new Map<string, FieldNodeInfo>();
       const hostType = checker.getTypeAtLocation(classDecl);
       for (const member of classDecl.members) {
-        if (ts.isPropertyDeclaration(member)) {
+        if (ts.isPropertyDeclaration(member) && !isStaticClassMember(member)) {
           const fieldNode = analyzeFieldToIR(
             member,
             checker,
