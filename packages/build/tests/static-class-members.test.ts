@@ -118,19 +118,30 @@ describe("static class members (#627)", () => {
     expect(uiElements.map((element) => element.scope)).toEqual(["#/properties/name"]);
   });
 
-  it("omits static fields from a class used as a nested field type", () => {
+  it("keeps a nested instance field when a static member shares its name", () => {
     const schema = generateDefaultExportSchema(
       [
-        "class Address {",
-        "  street!: string;",
-        "  static country = 'US';",
+        "class Inner {",
+        "  /** @maximum 9 */ n!: number;",
+        '  /** @minimum 5 */ static n: string = "x";',
         "}",
-        "export default class Customer {",
-        "  address!: Address;",
+        "export default class Outer {",
+        "  inner!: Inner;",
         "}",
       ].join("\n")
     );
 
-    expect(JSON.stringify(schema)).not.toContain('"country"');
+    expect(JSON.stringify(schema)).toContain('"maximum":9');
+    expect(JSON.stringify(schema)).not.toContain('"minimum"');
+  });
+
+  it("emits one UI control when a static member shares an instance field's name", () => {
+    const filePath = writeTempSource(
+      ["export class Same {", "  n!: number;", '  static n: string = "x";', "}"].join("\n")
+    );
+    const result = generateSchemas({ filePath, typeName: "Same", errorReporting: "throw" });
+    const uiElements = (result.uiSchema as { elements: { scope: string }[] }).elements;
+    expect(uiElements.map((element) => element.scope)).toEqual(["#/properties/n"]);
+    expect(result.jsonSchema).toMatchObject({ properties: { n: { type: "number" } } });
   });
 });
