@@ -49,6 +49,8 @@ import {
 import {
   ANONYMOUS_RECURSIVE_TYPE_DIAGNOSTIC_CODE,
   ANONYMOUS_RECURSIVE_TYPE_DIAGNOSTIC_MESSAGE,
+  UNRESOLVABLE_COMPUTED_PROPERTY_NAME_DIAGNOSTIC_CODE,
+  unresolvableComputedPropertyNameMessage,
 } from "./diagnostics.js";
 import {
   extractTypeNodeFromSource,
@@ -726,7 +728,7 @@ export function analyzeTypeAliasToIR(
     discriminatorOptions
   );
   const name = typeAlias.name.text;
-  const duplicatePropertyNames = findDuplicateObjectLikeTypeAliasPropertyNames(members);
+  const duplicatePropertyNames = findDuplicateObjectLikeTypeAliasPropertyNames(members, checker);
   if (duplicatePropertyNames.length > 0) {
     const sourceFile = typeAlias.getSourceFile();
     const { line } = sourceFile.getLineAndCharacterOfPosition(typeAlias.getStart());
@@ -1799,11 +1801,11 @@ function analyzeFieldToIR(
   metadataPolicy: AnalyzerMetadataPolicy,
   extensionRegistry?: ExtensionRegistry
 ): FieldNode | null {
-  if (!ts.isIdentifier(prop.name)) {
+  const name = resolveAnalyzedMemberName(prop, checker, file, diagnostics);
+  if (name === null) {
     return null;
   }
 
-  const name = prop.name.text;
   const tsType = checker.getTypeAtLocation(prop);
   const optional = prop.questionToken !== undefined;
   const provenance = provenanceForNode(prop, file);
@@ -1894,7 +1896,7 @@ function analyzeInterfacePropertyToIR(
   metadataPolicy: AnalyzerMetadataPolicy,
   extensionRegistry?: ExtensionRegistry
 ): FieldNode | null {
-  const name = getAnalyzableObjectLikePropertyName(prop.name);
+  const name = resolveAnalyzedMemberName(prop, checker, file, diagnostics);
   if (name === null) {
     return null;
   }
@@ -1969,7 +1971,8 @@ function analyzeInterfacePropertyToIR(
 }
 
 function findDuplicateObjectLikeTypeAliasPropertyNames(
-  members: readonly ts.TypeElement[]
+  members: readonly ts.TypeElement[],
+  checker: ts.TypeChecker
 ): string[] {
   const seen = new Set<string>();
   const duplicates = new Set<string>();
@@ -1979,7 +1982,7 @@ function findDuplicateObjectLikeTypeAliasPropertyNames(
       continue;
     }
 
-    const name = getAnalyzableObjectLikePropertyName(member.name);
+    const name = getAnalyzableObjectLikePropertyName(member.name, checker);
     if (name === null) {
       continue;
     }
@@ -1995,12 +1998,128 @@ function findDuplicateObjectLikeTypeAliasPropertyNames(
   return [...duplicates].sort();
 }
 
-export function getAnalyzableObjectLikePropertyName(name: ts.PropertyName): string | null {
+/**
+ * How a declared member name maps onto a schema property name.
+ *
+ * - `resolved`: the member becomes a property with this name.
+ * - `excluded`: the member is intentionally left out of the schema (private
+ *   identifiers and symbol keys, which JSON cannot represent).
+ * - `unresolvable`: a computed name whose type is not a single string or number
+ *   literal, so no property name can be derived. TypeScript types such a member
+ *   as an index signature, so it is handled like one, and callers report a
+ *   warning rather than leaving it out silently (issue #628).
+ */
+type AnalyzableMemberName =
+  | { readonly kind: "resolved"; readonly name: string }
+  | { readonly kind: "excluded" }
+  | { readonly kind: "unresolvable" };
+
+function classifyAnalyzableMemberName(
+  name: ts.PropertyName,
+  checker: ts.TypeChecker | undefined
+): AnalyzableMemberName {
   if (ts.isIdentifier(name) || ts.isStringLiteral(name) || ts.isNumericLiteral(name)) {
-    return name.text;
+    return { kind: "resolved", name: name.text };
   }
 
-  return null;
+  if (!ts.isComputedPropertyName(name)) {
+    return { kind: "excluded" };
+  }
+
+  if (checker === undefined) {
+    return { kind: "unresolvable" };
+  }
+
+  // Issue #628: `declare [key]: string` with `const key = "title"` names the
+  // property `title`. The checker knows the key's literal type, so use it.
+  const keyType = checker.getTypeAtLocation(name.expression);
+  if (keyType.isStringLiteral()) {
+    return { kind: "resolved", name: keyType.value };
+  }
+  if (keyType.isNumberLiteral()) {
+    return { kind: "resolved", name: String(keyType.value) };
+  }
+  if (keyType.flags & ts.TypeFlags.ESSymbolLike) {
+    return { kind: "excluded" };
+  }
+
+  return { kind: "unresolvable" };
+}
+
+/**
+ * Returns the schema property name for a declared member name, or `null` when
+ * the member is not emitted. Computed names are resolved through `checker`
+ * when it is provided.
+ */
+export function getAnalyzableObjectLikePropertyName(
+  name: ts.PropertyName,
+  checker?: ts.TypeChecker
+): string | null {
+  const classified = classifyAnalyzableMemberName(name, checker);
+  return classified.kind === "resolved" ? classified.name : null;
+}
+
+/**
+ * Resolves the schema property name of a class property or property
+ * signature. When a computed name cannot be resolved to one literal, reports
+ * a warning and returns `null`: TypeScript types the member as an index
+ * signature, and index signatures next to named properties are not emitted.
+ */
+function resolveAnalyzedMemberName(
+  member: ts.PropertyDeclaration | ts.PropertySignature,
+  checker: ts.TypeChecker,
+  file: string,
+  diagnostics: ConstraintSemanticDiagnostic[]
+): string | null {
+  const classified = classifyAnalyzableMemberName(member.name, checker);
+  switch (classified.kind) {
+    case "resolved":
+      return classified.name;
+    case "excluded":
+      return null;
+    case "unresolvable":
+      pushUnresolvableComputedPropertyNameWarning(member, file, diagnostics);
+      return null;
+  }
+}
+
+function pushUnresolvableComputedPropertyNameWarning(
+  member: ts.PropertyDeclaration | ts.PropertySignature,
+  file: string,
+  diagnostics: ConstraintSemanticDiagnostic[]
+): void {
+  const expression = ts.isComputedPropertyName(member.name)
+    ? member.name.expression.getText()
+    : member.name.getText();
+  diagnostics.push({
+    ...makeAnalysisDiagnostic(
+      UNRESOLVABLE_COMPUTED_PROPERTY_NAME_DIAGNOSTIC_CODE,
+      unresolvableComputedPropertyNameMessage(expression),
+      provenanceForNode(member, file)
+    ),
+    severity: "warning",
+  });
+}
+
+/**
+ * Reports the issue #628 warning for members of an inline type literal. Inline
+ * literals have no named declaration to build a field map from, so their
+ * members never pass through {@link resolveAnalyzedMemberName}.
+ */
+function reportUnresolvableComputedMemberNames(
+  members: readonly ts.TypeElement[],
+  checker: ts.TypeChecker,
+  file: string,
+  diagnostics: ConstraintSemanticDiagnostic[]
+): void {
+  for (const member of members) {
+    if (
+      ts.isPropertySignature(member) &&
+      classifyAnalyzableMemberName(member.name, checker).kind === "unresolvable"
+    ) {
+      pushUnresolvableComputedPropertyNameWarning(member, file, diagnostics);
+    }
+  }
 }
 
 /**
@@ -2877,11 +2996,19 @@ function shouldEmitResolvedObjectProperty(
 
   if (declaration !== undefined && "name" in declaration && declaration.name !== undefined) {
     const name = declaration.name as ts.PropertyName;
-    if (ts.isComputedPropertyName(name) || ts.isPrivateIdentifier(name)) {
+    if (ts.isPrivateIdentifier(name)) {
       return false;
     }
 
-    if (!ts.isIdentifier(name) && !ts.isStringLiteral(name) && !ts.isNumericLiteral(name)) {
+    // Computed names reach this point only when the checker resolved them to a
+    // concrete property name (issue #628); symbol keys and unresolvable
+    // computed names carry `__`-prefixed internal names and were excluded above.
+    if (
+      !ts.isIdentifier(name) &&
+      !ts.isStringLiteral(name) &&
+      !ts.isNumericLiteral(name) &&
+      !ts.isComputedPropertyName(name)
+    ) {
       return false;
     }
   }
@@ -3326,11 +3453,7 @@ function getNamedTypeFieldNodeInfoMap(
       const map = new Map<string, FieldNodeInfo>();
       const hostType = checker.getTypeAtLocation(classDecl);
       for (const member of classDecl.members) {
-        if (
-          ts.isPropertyDeclaration(member) &&
-          ts.isIdentifier(member.name) &&
-          !isStaticClassMember(member)
-        ) {
+        if (ts.isPropertyDeclaration(member) && !isStaticClassMember(member)) {
           const fieldNode = analyzeFieldToIR(
             member,
             checker,
@@ -3387,6 +3510,11 @@ function getNamedTypeFieldNodeInfoMap(
         diagnostics,
         extensionRegistry
       );
+    }
+
+    const typeLiteral = declarations.find(ts.isTypeLiteralNode);
+    if (typeLiteral) {
+      reportUnresolvableComputedMemberNames(typeLiteral.members, checker, file, diagnostics);
     }
   }
 
