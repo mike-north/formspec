@@ -1069,6 +1069,12 @@ The following categories group the symbolic codes conceptually:
 **Message:** `Anonymous recursive type detected. Extract this type to a named class, interface, or type alias to enable recursive $ref emission.`
 **Auto-fix:** None. Extraction requires choosing a stable type name and declaration scope, so the author must make that design choice.
 
+**`UNRESOLVABLE_COMPUTED_PROPERTY_NAME`: Computed property name has no single literal value**
+**Severity:** error
+**Condition:** A class property, interface member, or type-literal member is declared with a computed name (`[expression]`) whose type is not a single string or number literal, so no schema property name can be derived. Computed names that resolve to one string or number literal (for example `const key = "title"`, an enum member, or an `as const` object property) become that property name. Symbol keys are not representable in JSON and are left out without a diagnostic ([#628](https://github.com/mike-north/formspec/issues/628)).
+**Message:** `Computed property name [{expression}] does not resolve to a single string or number literal, so the property cannot be included in the schema. Use a constant string or number key, such as a \`const\` declared with a literal value.`
+**Auto-fix:** None.
+
 ---
 
 ### Target resolution

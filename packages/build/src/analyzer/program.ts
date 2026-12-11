@@ -299,7 +299,7 @@ function collectFallbackAliasMemberPropertyNames(
         continue;
       }
 
-      const propertyName = getAnalyzableObjectLikePropertyName(member.name);
+      const propertyName = getAnalyzableObjectLikePropertyName(member.name, checker);
       if (propertyName !== null) {
         propertyNames.push(propertyName);
       }
