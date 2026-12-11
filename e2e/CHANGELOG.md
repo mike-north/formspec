@@ -1,5 +1,14 @@
 # @formspec/e2e
 
+## 0.1.0-alpha.72
+
+### Patch Changes
+
+- Updated dependencies [[`fa7e518`](https://github.com/mike-north/formspec/commit/fa7e518743fd848f87697c617883ce9bf828b12d), [`cdd5144`](https://github.com/mike-north/formspec/commit/cdd514440e10df0e856f3c368e5f3ee0312141a8), [`535fff3`](https://github.com/mike-north/formspec/commit/535fff36f5aae18f0d25a9eab684c6b80e88dbfb)]:
+  - @formspec/build@0.1.0-alpha.72
+  - @formspec/cli@0.1.0-alpha.72
+  - @formspec/eslint-plugin@0.1.0-alpha.72
+
 ## 0.1.0-alpha.71
 
 ### Patch Changes

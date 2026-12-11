@@ -1,5 +1,20 @@
 # @formspec/eslint-plugin
 
+## 0.1.0-alpha.72
+
+### Patch Changes
+
+- [#637](https://github.com/mike-north/formspec/pull/637) [`fa7e518`](https://github.com/mike-north/formspec/commit/fa7e518743fd848f87697c617883ce9bf828b12d) Thanks [@mike-north](https://github.com/mike-north)! - Keep members whose computed key resolves to a constant in generated schemas. A class field, interface member or type-literal member declared as `[key]: string` with `const key = "title"` now produces a `title` property, the same as `title: string`, instead of being dropped. Number literal, enum member and `as const` object keys resolve the same way, and quoted class field names such as `"display-name"` are kept too. A computed key that does not resolve to one string or number literal is still left out, the same way TypeScript treats it as an index signature, but it now reports an `UNRESOLVABLE_COMPUTED_PROPERTY_NAME` warning instead of being dropped silently. Generation does not fail on that warning. Symbol keys and private fields are still left out.
+
+- [#636](https://github.com/mike-north/formspec/pull/636) [`cdd5144`](https://github.com/mike-north/formspec/commit/cdd514440e10df0e856f3c368e5f3ee0312141a8) Thanks [@mike-north](https://github.com/mike-north)! - Keep string literal types nested in inferred return types. When an anonymous object type came from a generic declaration, such as the `{ fail: { code: C } }` returned by `refuse<C extends string>(code: C)`, its properties were resolved from the declaration's type parameter and widened to its constraint, so `generateSchemasFromReturnType` emitted `{ "type": "string" }` instead of `{ "enum": ["due_in_past"] }` and accepted codes the method never returns. The instantiated property type is now kept.
+
+  A property typed by a single string or number literal now also carries its enum member label (`@displayName :value Label`) as `x-formspec-display-names`, as unions of literals already did. This covers generic properties instantiated with one literal and non-generic single-literal properties alike.
+
+- [#635](https://github.com/mike-north/formspec/pull/635) [`535fff3`](https://github.com/mike-north/formspec/commit/535fff36f5aae18f0d25a9eab684c6b80e88dbfb) Thanks [@mike-north](https://github.com/mike-north)! - Skip `static` class members when collecting a class's instance fields. Static properties (including ones with initializers) were emitted as required instance properties of the generated JSON Schema and UI Schema, so valid instances were rejected. Static getters, setters and methods were already excluded and are now covered by tests.
+
+- Updated dependencies [[`fa7e518`](https://github.com/mike-north/formspec/commit/fa7e518743fd848f87697c617883ce9bf828b12d), [`cdd5144`](https://github.com/mike-north/formspec/commit/cdd514440e10df0e856f3c368e5f3ee0312141a8), [`535fff3`](https://github.com/mike-north/formspec/commit/535fff36f5aae18f0d25a9eab684c6b80e88dbfb)]:
+  - @formspec/build@0.1.0-alpha.72
+
 ## 0.1.0-alpha.71
 
 ### Patch Changes
